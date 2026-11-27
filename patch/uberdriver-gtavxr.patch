@@ -1,0 +1,113 @@
+--- a/uberdriver.cs
++++ b/uberdriver.cs
+@@ -177,6 +177,34 @@
+     private int _chatDone;
+     private int _chatAttempts;
+     private int _chatBusy;
++    // --- GTAVXR: activacion robusta (KeyUp del host puede no llegar) ---
++    private bool _prevToggleKey, _prevCancelKey, _xrTickNotified;
++    private int _lastToggleMs;
++    private string _xrLogPath;
++
++    [System.Runtime.InteropServices.DllImport("user32.dll")]
++    private static extern short GetAsyncKeyState(int vKey);
++
++    private static bool XrKeyDown(Keys k)
++    {
++        try { return (GetAsyncKeyState((int)k) & 0x8000) != 0; } catch { return false; }
++    }
++
++    private void XrLog(string msg)
++    {
++        try
++        {
++            if (_xrLogPath == null)
++            {
++                string dir = System.IO.Path.Combine(
++                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GTAVXR");
++                System.IO.Directory.CreateDirectory(dir);
++                _xrLogPath = System.IO.Path.Combine(dir, "uberdriver-gtavxr.log");
++            }
++            System.IO.File.AppendAllText(_xrLogPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + msg + Environment.NewLine);
++        }
++        catch { }
++    }
+     private string _chatLastLine = "";
+     private readonly List<string> _chatUsedNpc = new List<string>();
+     private readonly List<string> _chatUsedPlayer = new List<string>();
+@@ -192,6 +220,7 @@
+         LoadSettings();
+         _settingsLoaded = true;
+         _autoDrive = new AutoDrive();
++        XrLog("UberDriver iniciado. toggleKey=" + _toggleKey);
+         Notify("~g~Uber Driver loaded~w~. Press ~y~" + _toggleKey + "~w~ to start.");
+     }
+ 
+@@ -323,6 +352,26 @@
+ 
+ 
+ 
++    private void ToggleUber()
++    {
++        if (Game.GameTime - _lastToggleMs < 300) return;
++        _lastToggleMs = Game.GameTime;
++        XrLog("toggle: active=" + _active + " canStartMission=" + Game.Player.CanStartMission +
++              " inVehicle=" + Game.Player.Character.IsInVehicle());
++
++        if (!Game.Player.CanStartMission) { Notify("~y~Uber: no se puede empezar ahora (mision o escena).~w~"); return; }
++        if (_active) { EndMission(false); return; }
++
++        if (!Game.Player.Character.IsInVehicle()) { Notify("~y~Get into a suitable vehicle first."); return; }
++        Vehicle vehicle = Game.Player.Character.CurrentVehicle;
++        if (!CanUseVehicle(vehicle)) { Notify("~r~This vehicle cannot be used for Uber missions."); return; }
++
++        _sessionFareTotal = 0;
++        _sessionTipTotal = 0;
++        StartMissionSystem();
++        XrLog("toggle: mision iniciada");
++    }
++
+     private void OnKeyUp(object sender, KeyEventArgs e)
+     {
+         if (!_settingsLoaded) LoadSettings();
+@@ -341,23 +390,29 @@
+         if (e.KeyCode == _windowKey) { if (_active) ToggleFrontWindows(); return; }
+         if (e.KeyCode == _selfRadioSkipKey) { if (_active) SelfRadioSoloRequestSkip(); return; }
+         if (e.KeyCode == _repairKey) { RepairCurrentVehicle(); return; }
+-        if (e.KeyCode != _toggleKey || !Game.Player.CanStartMission) return;
+-
+-        if (_active) { EndMission(false); return; }
+-
+-        if (!Game.Player.Character.IsInVehicle()) { Notify("~y~Get into a suitable vehicle first."); return; }
+-        Vehicle vehicle = Game.Player.Character.CurrentVehicle;
+-        if (!CanUseVehicle(vehicle)) { Notify("~r~This vehicle cannot be used for Uber missions."); return; }
+-
+-        _sessionFareTotal = 0;
+-        _sessionTipTotal = 0;
+-        StartMissionSystem();
++        if (e.KeyCode == _toggleKey) { ToggleUber(); return; }
+     }
+ 
+     private void OnTick(object sender, EventArgs e)
+     {
+         if (!_settingsLoaded) LoadSettings();
+         Ped playerPed = Game.Player.Character;
++        try
++        {
++            if (!_xrTickNotified && Game.GameTime > 3000)
++            {
++                _xrTickNotified = true;
++                XrLog("tick activo");
++                Notify("~g~Uber: script activo~w~ (tick OK). Pulsa ~y~" + _toggleKey + "~w~ dentro de un coche.");
++            }
++            bool tgDown = XrKeyDown(_toggleKey);
++            if (tgDown && !_prevToggleKey) { XrLog("key polling: " + _toggleKey); ToggleUber(); }
++            _prevToggleKey = tgDown;
++            bool cnDown = XrKeyDown(_cancelKey);
++            if (cnDown && !_prevCancelKey && _active) CancelCurrentRide();
++            _prevCancelKey = cnDown;
++        }
++        catch { }
+         if (playerPed == null || !playerPed.Exists()) return;
+ 
+         if (_autoDrive != null) _autoDrive.Tick();
